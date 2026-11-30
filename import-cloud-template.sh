@@ -1,27 +1,52 @@
 #!/bin/bash
 # Purpose: Download images and create Proxmox VM templates with cloud-init configuration
+#
+# The script converges on the desired state: it is safe to run repeatedly.
+#   - Template missing            -> create it
+#   - Template up to date         -> do nothing (no download, no rebuild)
+#   - Template out of date        -> build a staging VM, then swap it in
+# "Out of date" means the fingerprint stored in the template's tags differs from
+# the fingerprint computed from the upstream image checksum, the config file and
+# the settings below.
 
 set -eo pipefail
 
 STORAGE=${STORAGE:-"local-zfs"}
 CI_USER=${CI_USER:-${USER}}
 SSH_KEY=${SSH_KEY:-"/home/${CI_USER}/.ssh/id_ed25519.pub"}
-DELETION_MODE=${DELETION_MODE:-"skip"}
+SNIPPETS_DIR=${SNIPPETS_DIR:-"/var/lib/vz/snippets"}
+# update (default): rebuild only when out of date; skip: never touch an existing
+# VMID; force: always rebuild
+DELETION_MODE=${DELETION_MODE:-"update"}
 REFRESH=${REFRESH:-"false"}
 
+# Bump when the VM hardware/settings applied in build_vm change, so existing
+# templates are recognised as out of date and rebuilt.
+SPEC_VERSION=1
+
 IMAGE_PREEXISTED=false
-VM_CREATED=false
+EXPECTED_HASH=""
+FINGERPRINT=""
+CREATED_VMIDS=()
+KEEP_VMID=""
 
 cleanup() {
     local exit_code=$?
     [[ $exit_code -eq 0 ]] && return
     echo "Error occurred, cleaning up..."
-    if [[ "$IMAGE_PREEXISTED" == "false" ]]; then
+    if [[ "$IMAGE_PREEXISTED" == "false" && -n "$IMAGE_NAME" ]]; then
         rm -f "$IMAGE_NAME"
     fi
-    if [[ "$VM_CREATED" == "true" ]]; then
-        sudo qm destroy "$VMID" --destroy-unreferenced-disks 2>/dev/null || true
-    fi
+    local id
+    for id in "${CREATED_VMIDS[@]}"; do
+        if [[ "$id" == "$KEEP_VMID" ]]; then
+            echo "Keeping staging VM $id: the previous template was already removed."
+            echo "Recover with: sudo qm clone $id $VMID --full --name $VM_NAME"
+            continue
+        fi
+        sudo qm destroy "$id" --destroy-unreferenced-disks 2>/dev/null || true
+        sudo rm -f "${SNIPPETS_DIR}/${id}.yaml"
+    done
 }
 
 trap cleanup EXIT
@@ -44,12 +69,14 @@ parse_args() {
                 ;;
             --force)    DELETION_MODE="force" ;;
             --skip)     DELETION_MODE="skip" ;;
+            --update)   DELETION_MODE="update" ;;
             --refresh)  REFRESH="true" ;;
             *)
-                echo "Usage: $0 [-c config_file] [--force|--skip] [--refresh]"
+                echo "Usage: $0 [-c config_file] [--update|--skip|--force] [--refresh]"
                 echo "Config file must define: OS_NAME, OS_VERSION, IMAGE_NAME, DOWNLOAD_URL, VMID, IMAGE_SIZE, CLOUD_INIT_CONFIG, CHECKSUM_URL"
-                echo "  --skip:    Skip creation if VM/template already exists (default)"
-                echo "  --force:   Delete existing VM/template"
+                echo "  --update:  Rebuild only if the template is out of date (default)"
+                echo "  --skip:    Leave any existing VM/template untouched"
+                echo "  --force:   Always delete and rebuild the template"
                 echo "  --refresh: Re-download image even if cached"
                 exit 1
                 ;;
@@ -70,6 +97,13 @@ validate_config() {
         echo "Error: SSH key not found: $SSH_KEY"
         exit 1
     fi
+    case "$DELETION_MODE" in
+        update|skip|force) ;;
+        *)
+            echo "Invalid DELETION_MODE: $DELETION_MODE. Use 'update', 'skip' or 'force'."
+            exit 1
+            ;;
+    esac
     VM_NAME="${OS_NAME}-${OS_VERSION}-template"
 }
 
@@ -103,13 +137,27 @@ compute_hash() {
     fi
 }
 
+# Everything that, if changed, should cause the template to be rebuilt.
+compute_fingerprint() {
+    printf '%s\n' \
+        "$SPEC_VERSION" "$EXPECTED_HASH" "$IMAGE_SIZE" "$STORAGE" \
+        "$CI_USER" "$CLOUD_INIT_CONFIG" "$(cat "$SSH_KEY")" \
+        | sha256sum | cut -c1-16
+}
+
+vm_exists() {
+    sudo qm status "$1" &>/dev/null
+}
+
+# Tag of the form fp-<16 hex> (Proxmox tags allow lowercase alphanumerics and -_.+)
+template_fingerprint() {
+    sudo qm config "$1" 2>/dev/null | grep -o 'fp-[0-9a-f]\{16\}' | head -n1 || true
+}
+
 download_image() {
     if [[ -f "$IMAGE_NAME" && "$REFRESH" != "true" ]]; then
         echo "Checking cached image: $IMAGE_NAME"
-        local expected actual
-        expected=$(fetch_expected_hash)
-        actual=$(compute_hash)
-        if [[ "$expected" == "$actual" ]]; then
+        if [[ "$EXPECTED_HASH" == "$(compute_hash)" ]]; then
             IMAGE_PREEXISTED=true
             echo "Cached image is up to date: $IMAGE_NAME"
             return
@@ -122,32 +170,22 @@ download_image() {
 
 verify_checksum() {
     echo "Verifying checksum: $IMAGE_NAME"
-    local expected actual
-    expected=$(fetch_expected_hash)
+    local actual
     actual=$(compute_hash)
-    if [[ "$expected" != "$actual" ]]; then
+    if [[ "$EXPECTED_HASH" != "$actual" ]]; then
         echo "Error: Checksum mismatch for $IMAGE_NAME"
-        echo "  Expected: $expected"
+        echo "  Expected: $EXPECTED_HASH"
         echo "  Actual:   $actual"
         exit 1
     fi
     echo "Checksum OK: $IMAGE_NAME"
 }
 
-create_vm() {
-    if sudo qm status "$VMID" &>/dev/null; then
-        if [[ "$DELETION_MODE" == "skip" ]]; then
-            echo "VM/template $VMID already exists. Skipping creation (DELETION_MODE=skip)."
-            exit 0
-        elif [[ "$DELETION_MODE" == "force" ]]; then
-            sudo qm destroy "$VMID" --destroy-unreferenced-disks && echo "Destroyed existing VM/template: $VMID"
-        else
-            echo "Invalid DELETION_MODE: $DELETION_MODE. Use 'force' or 'skip'."
-            exit 1
-        fi
-    fi
+# build_vm <vmid> <name>: create the VM, import the disk and attach cloud-init
+build_vm() {
+    local id=$1 name=$2 volume
 
-    sudo qm create "$VMID" --name "$VM_NAME" \
+    sudo qm create "$id" --name "$name" \
         --ostype l26 \
         --memory 8192 --balloon 1024 \
         --agent 1 \
@@ -155,34 +193,101 @@ create_vm() {
         --cpu host --cores 2 \
         --vga serial0 --serial0 socket \
         --net0 virtio,bridge=vmbr0,mtu=1500
-    VM_CREATED=true
-    sudo qm importdisk "$VMID" "$IMAGE_NAME" "$STORAGE"
-    sudo qm set "$VMID" --scsihw virtio-scsi-pci --virtio0 "$STORAGE":vm-"$VMID"-disk-1,discard=on
-    sudo qm resize "$VMID" virtio0 "$IMAGE_SIZE"
-    sudo qm set "$VMID" --boot order=virtio0
-    sudo qm set "$VMID" --scsi1 "$STORAGE":cloudinit
+    CREATED_VMIDS+=("$id")
+
+    sudo qm importdisk "$id" "$IMAGE_NAME" "$STORAGE"
+    # importdisk leaves the new volume as unused0; read its real name rather
+    # than assuming it is disk-1
+    volume=$(sudo qm config "$id" | awk -F': ' '/^unused0:/{print $2}')
+    if [[ -z "$volume" ]]; then
+        echo "Error: could not find the imported disk on VM $id"
+        exit 1
+    fi
+    sudo qm set "$id" --scsihw virtio-scsi-pci --virtio0 "$volume",discard=on
+    sudo qm resize "$id" virtio0 "$IMAGE_SIZE"
+    sudo qm set "$id" --boot order=virtio0
+    sudo qm set "$id" --scsi1 "$STORAGE":cloudinit
+
+    configure_cloud_init "$id"
 }
 
+# configure_cloud_init <vmid>: safe to call repeatedly on the same VM
 configure_cloud_init() {
+    local id=$1
     # Snippets must be enabled for the datastore in Proxmox
     # See: https://pve.proxmox.com/pve-docs/pve-admin-guide.html#_common_storage_properties
-    echo "$CLOUD_INIT_CONFIG" | sudo tee /var/lib/vz/snippets/"${VMID}".yaml
-    sudo qm set "$VMID" --cicustom "vendor=local:snippets/${VMID}.yaml"
-    sudo qm set "$VMID" --tags "${VM_NAME},${OS_NAME}-${OS_VERSION},cloudinit"
-    sudo qm set "$VMID" --ciuser "${CI_USER}"
-    sudo qm set "$VMID" --sshkeys "${SSH_KEY}"
-    sudo qm set "$VMID" --ipconfig0 ip=dhcp
+    echo "$CLOUD_INIT_CONFIG" | sudo tee "${SNIPPETS_DIR}/${id}.yaml" >/dev/null
+    sudo qm set "$id" --cicustom "vendor=local:snippets/${id}.yaml"
+    sudo qm set "$id" --tags "${VM_NAME},${OS_NAME}-${OS_VERSION},cloudinit,fp-${FINGERPRINT}"
+    sudo qm set "$id" --ciuser "${CI_USER}"
+    sudo qm set "$id" --sshkeys "${SSH_KEY}"
+    sudo qm set "$id" --ipconfig0 ip=dhcp
+}
+
+# Build under a scratch VMID first so a failed rebuild never costs us the
+# existing template; only then replace it.
+replace_template() {
+    local staging
+    staging=$(sudo pvesh get /cluster/nextid | tr -d '"')
+    echo "Building replacement under staging VMID $staging"
+    build_vm "$staging" "${VM_NAME}-staging"
+
+    KEEP_VMID="$staging"
+    sudo qm destroy "$VMID" --destroy-unreferenced-disks && echo "Destroyed old template: $VMID"
+    sudo qm clone "$staging" "$VMID" --full --name "$VM_NAME"
+    CREATED_VMIDS+=("$VMID")
+    KEEP_VMID=""
+
+    # The clone inherited the staging snippet path; point it at its own
+    configure_cloud_init "$VMID"
+    sudo qm destroy "$staging" --destroy-unreferenced-disks
+    sudo rm -f "${SNIPPETS_DIR}/${staging}.yaml"
 }
 
 convert_to_template() {
     sudo qm template "$VMID"
-    echo "Successfully created template $VM_NAME (ID: $VMID)"
+    echo "Successfully created template $VM_NAME (ID: $VMID, fingerprint: fp-${FINGERPRINT})"
 }
 
-parse_args "$@"
-validate_config
-download_image
-verify_checksum
-create_vm
-configure_cloud_init
-convert_to_template
+main() {
+    parse_args "$@"
+    validate_config
+
+    # Decide before doing any expensive work
+    EXPECTED_HASH=$(fetch_expected_hash)
+    FINGERPRINT=$(compute_fingerprint)
+
+    local exists=false
+    vm_exists "$VMID" && exists=true
+
+    if [[ "$exists" == "true" ]]; then
+        case "$DELETION_MODE" in
+            skip)
+                echo "VM/template $VMID already exists. Skipping (DELETION_MODE=skip)."
+                exit 0
+                ;;
+            update)
+                if [[ "$(template_fingerprint "$VMID")" == "fp-${FINGERPRINT}" ]]; then
+                    echo "Template $VMID is up to date (fp-${FINGERPRINT}). Nothing to do."
+                    exit 0
+                fi
+                echo "Template $VMID is out of date, rebuilding."
+                ;;
+            force)
+                echo "Forcing rebuild of $VMID."
+                ;;
+        esac
+    fi
+
+    download_image
+    verify_checksum
+
+    if [[ "$exists" == "true" ]]; then
+        replace_template
+    else
+        build_vm "$VMID" "$VM_NAME"
+    fi
+    convert_to_template
+}
+
+main "$@"

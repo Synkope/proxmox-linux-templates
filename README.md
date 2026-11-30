@@ -17,7 +17,7 @@ Supports Debian, Ubuntu, Fedora, and AlmaLinux with optional Docker pre-installa
 - Review the VMID assignments in the table below
 - **Optional**: Configure storage, user, and SSH key settings (see Configuration section below)
 
-> **⚠️ WARNING**: By default, the script will skip creation if a VM/template already exists. Use `--force` to overwrite existing templates.
+> **Note**: The script is idempotent. Re-running it only rebuilds a template when something changed (see [Idempotent Updates](#idempotent-updates)). `--force` always rebuilds, and `--skip` never touches an existing VMID.
 
 ## Included Configurations
 
@@ -45,13 +45,13 @@ Supports Debian, Ubuntu, Fedora, and AlmaLinux with optional Docker pre-installa
 ### Direct Script Usage
 
 ```bash
-# Basic usage (skips existing templates by default)
+# Basic usage (creates the template, or rebuilds it only if out of date)
 ./import-cloud-template.sh -c config-file.conf
 
-# Explicitly skip existing templates
+# Never touch an existing VMID, even if it is out of date
 ./import-cloud-template.sh -c config-file.conf --skip
 
-# Force deletion of existing templates
+# Always rebuild, even if the template is up to date
 ./import-cloud-template.sh -c config-file.conf --force
 
 # Re-download image even if already cached
@@ -108,21 +108,50 @@ export CI_USER="devops"
 ./import-cloud-template.sh -c fedora-43-cloud.conf
 ```
 
-## Deletion Control
+## Idempotent Updates
 
-By default, the script will **skip creation if a VM/template already exists** (safe mode).
+Every run first fetches the upstream checksum and computes a **fingerprint** from:
+the upstream image checksum, the cloud-init config, `IMAGE_SIZE`, `STORAGE`, `CI_USER`,
+the SSH public key contents, and `SPEC_VERSION` in the script. The fingerprint is stored
+on the template as a tag (`fp-<16 hex>`, visible in the Proxmox UI and `qm config`).
+
+| Situation | Result |
+|-----------|--------|
+| No VM with that VMID | Create the template |
+| Fingerprint matches | Nothing to do; no image download or hashing |
+| Fingerprint differs | Rebuild (new upstream image, edited conf, new SSH key, ...) |
+
+Rebuilds are **build-then-swap**: a replacement is built under a scratch VMID, and the
+old template is destroyed only after that succeeds. The result is then cloned into the
+real VMID. If something fails after the old template is removed, the staging VM is kept
+and the error message shows the `qm clone` command to finish the job.
+
+This makes it safe to run on a schedule, for example weekly from cron or a systemd timer:
+
+```bash
+0 4 * * 1  cd /opt/proxmox-linux-templates && make all
+```
+
+Bump `SPEC_VERSION` in `import-cloud-template.sh` whenever you change the VM hardware
+settings in `build_vm`, so existing templates are recognised as out of date.
+
+> Rebuilding destroys the old template, which fails if linked clones still reference it.
+> Use full clones of templates you intend to refresh, or remove the clones first.
 
 ### Command Line Options
 
-- `--skip` - Skip creation if VM/template already exists (default)
-- `--force` - Delete existing VM/template
+- `--update` - Rebuild only if the template is out of date (default)
+- `--skip` - Leave any existing VM/template untouched
+- `--force` - Always delete and rebuild the template
 - `--refresh` - Re-download the cloud image even if a local copy is cached
 
 ### Environment Variables
 
 ```bash
-export DELETION_MODE="skip"   # Default - skip existing templates
-export DELETION_MODE="force"  # Force mode - delete existing templates
+export DELETION_MODE="update"  # Default - converge on the desired state
+export DELETION_MODE="skip"    # Never touch an existing VMID
+export DELETION_MODE="force"   # Always rebuild
+export SNIPPETS_DIR="/var/lib/vz/snippets"  # Where cloud-init snippets are written
 ```
 
 ## Versioning Policy
