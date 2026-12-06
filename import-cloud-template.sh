@@ -188,6 +188,13 @@ render_vendor_data() {
         END { if (!done) { print "render_vendor_data: no runcmd: line in CLOUD_INIT_CONFIG" > "/dev/stderr"; exit 1 } }'
 }
 
+# linked_clones <vmid>: VMs whose disks sit on the template's base volumes.
+# PVE refuses to delete a template while any exist.
+linked_clones() {
+    sudo grep -l "base-${1}-disk" /etc/pve/nodes/*/qemu-server/*.conf 2>/dev/null \
+        | grep -v "/${1}\.conf$" | xargs -r -n1 basename | sed 's/\.conf$//' | tr '\n' ' ' || true
+}
+
 vm_exists() {
     sudo qm status "$1" &>/dev/null
 }
@@ -275,8 +282,11 @@ replace_template() {
     echo "Building replacement under staging VMID $staging"
     build_vm "$staging" "${VM_NAME}-staging"
 
+    # A failed destroy stops the script here; cleanup then removes the
+    # staging VM and the old template stays as it was.
+    sudo qm destroy "$VMID" --destroy-unreferenced-disks
+    echo "Destroyed old template: $VMID"
     KEEP_VMID="$staging"
-    sudo qm destroy "$VMID" --destroy-unreferenced-disks && echo "Destroyed old template: $VMID"
     sudo qm clone "$staging" "$VMID" --full --name "$VM_NAME"
     CREATED_VMIDS+=("$VMID")
     KEEP_VMID=""
@@ -321,6 +331,16 @@ main() {
                 echo "Forcing rebuild of $VMID."
                 ;;
         esac
+    fi
+
+    if [[ "$exists" == "true" ]]; then
+        local clones
+        clones=$(linked_clones "$VMID")
+        if [[ -n "$clones" ]]; then
+            echo "Error: template $VMID has linked clones (VM ${clones% }); a rebuild has to delete it."
+            echo "Destroy those VMs (or make them full clones), then run again."
+            exit 1
+        fi
     fi
 
     download_image
