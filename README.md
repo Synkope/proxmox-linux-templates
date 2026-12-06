@@ -89,7 +89,8 @@ Every clone gets two accounts, both with passwordless sudo:
   user. **Defaults**: `ansible`, `~/.ssh/ansible_ed25519.pub`
 - **PERSONAL_USER** / **PERSONAL_SSH_KEY** - your own login, never used for
   automation. **Defaults**: current user (`$USER`), `~/.ssh/id_ed25519.pub`.
-  Empty (`PERSONAL_USER=`) leaves it out.
+  Empty (`PERSONAL_USER=`) leaves it out. On the Docker templates this
+  account is in the `docker` group (automation uses sudo).
 
 PVE's generated user-data sets `users: [default]` (the CI_USER), which would
 override a `users:` entry in the vendor snippet, so the script creates the
