@@ -4,9 +4,14 @@ DISTROS = debian-12 debian-12-docker debian-13 debian-13-docker \
           fedora-43 fedora-44 almalinux-9 almalinux-10
 FLAGS ?=
 
-.PHONY: all $(DISTROS)
+.PHONY: all test $(DISTROS)
 
 all: $(DISTROS)
 
 $(DISTROS): %: %-cloud.conf
 	$(SCRIPT) -c $< $(FLAGS)
+
+# Render and check every vendor snippet (no PVE needed).
+test:
+	shellcheck $(SCRIPT) tests/*.sh
+	tests/render-vendor-data.sh

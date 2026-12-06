@@ -15,6 +15,10 @@ STORAGE=${STORAGE:-"local-zfs"}
 CI_USER=${CI_USER:-${USER}}
 SSH_KEY=${SSH_KEY:-"/home/${CI_USER}/.ssh/id_ed25519.pub"}
 SNIPPETS_DIR=${SNIPPETS_DIR:-"/var/lib/vz/snippets"}
+# Automation account every clone gets on first boot (passwordless sudo, its own
+# SSH key). ANSIBLE_USER= (empty) leaves it out.
+ANSIBLE_USER=${ANSIBLE_USER-ansible}
+ANSIBLE_SSH_KEY=${ANSIBLE_SSH_KEY:-"/home/${CI_USER}/.ssh/ansible_ed25519.pub"}
 # update (default): rebuild only when out of date; skip: never touch an existing
 # VMID; force: always rebuild
 DELETION_MODE=${DELETION_MODE:-"update"}
@@ -48,8 +52,6 @@ cleanup() {
         sudo rm -f "${SNIPPETS_DIR}/${id}.yaml"
     done
 }
-
-trap cleanup EXIT
 
 parse_args() {
     while [[ "$#" -gt 0 ]]; do
@@ -97,6 +99,16 @@ validate_config() {
         echo "Error: SSH key not found: $SSH_KEY"
         exit 1
     fi
+    if [[ -n "$ANSIBLE_USER" ]]; then
+        if [[ ! "$ANSIBLE_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+            echo "Error: invalid ANSIBLE_USER: $ANSIBLE_USER"
+            exit 1
+        fi
+        if [[ ! -f "$ANSIBLE_SSH_KEY" ]]; then
+            echo "Error: Ansible SSH key not found: $ANSIBLE_SSH_KEY (or set ANSIBLE_USER= to skip it)"
+            exit 1
+        fi
+    fi
     case "$DELETION_MODE" in
         update|skip|force) ;;
         *)
@@ -141,8 +153,36 @@ compute_hash() {
 compute_fingerprint() {
     printf '%s\n' \
         "$SPEC_VERSION" "$EXPECTED_HASH" "$IMAGE_SIZE" "$STORAGE" \
-        "$CI_USER" "$CLOUD_INIT_CONFIG" "$(cat "$SSH_KEY")" \
+        "$CI_USER" "$(render_vendor_data)" "$(cat "$SSH_KEY")" \
         | sha256sum | cut -c1-16
+}
+
+# The vendor snippet: the config's CLOUD_INIT_CONFIG with the Ansible account
+# created first in its runcmd (before any reboot). PVE's generated user-data
+# sets `users: [default]`, which overrides a `users:` key here, so the account
+# is made by commands. They run once, on the clone's first boot, on every
+# distro: useradd, sudoers.d, and SELinux labels where restorecon exists.
+render_vendor_data() {
+    if [[ -z "$ANSIBLE_USER" ]]; then
+        printf '%s\n' "$CLOUD_INIT_CONFIG"
+        return
+    fi
+    local u=$ANSIBLE_USER key
+    key=$(head -n1 "$ANSIBLE_SSH_KEY")
+    printf '%s\n' "$CLOUD_INIT_CONFIG" | awk -v u="$u" -v key="$key" '
+        { print }
+        /^runcmd:[[:space:]]*$/ && !done {
+            print "    - id -u " u " >/dev/null 2>&1 || useradd --create-home --shell /bin/bash " u
+            print "    - install -d -m 0700 /home/" u "/.ssh"
+            print "    - echo \"" key "\" > /home/" u "/.ssh/authorized_keys"
+            print "    - chmod 0600 /home/" u "/.ssh/authorized_keys"
+            print "    - chown -R " u ": /home/" u "/.ssh"
+            print "    - echo \"" u " ALL=(ALL) NOPASSWD:ALL\" > /etc/sudoers.d/90-" u
+            print "    - chmod 0440 /etc/sudoers.d/90-" u
+            print "    - \"command -v restorecon >/dev/null && restorecon -R /home/" u "/.ssh || true\""
+            done = 1
+        }
+        END { if (!done) { print "render_vendor_data: no runcmd: line in CLOUD_INIT_CONFIG" > "/dev/stderr"; exit 1 } }'
 }
 
 vm_exists() {
@@ -216,7 +256,7 @@ configure_cloud_init() {
     local id=$1
     # Snippets must be enabled for the datastore in Proxmox
     # See: https://pve.proxmox.com/pve-docs/pve-admin-guide.html#_common_storage_properties
-    echo "$CLOUD_INIT_CONFIG" | sudo tee "${SNIPPETS_DIR}/${id}.yaml" >/dev/null
+    render_vendor_data | sudo tee "${SNIPPETS_DIR}/${id}.yaml" >/dev/null
     sudo qm set "$id" --cicustom "vendor=local:snippets/${id}.yaml"
     sudo qm set "$id" --tags "${VM_NAME},${OS_NAME}-${OS_VERSION},cloudinit,fp-${FINGERPRINT}"
     sudo qm set "$id" --ciuser "${CI_USER}"
@@ -250,6 +290,7 @@ convert_to_template() {
 }
 
 main() {
+    trap cleanup EXIT
     parse_args "$@"
     validate_config
 
@@ -290,4 +331,7 @@ main() {
     convert_to_template
 }
 
-main "$@"
+# Sourcing the script (tests) defines the functions without running anything.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
