@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Renders every config's vendor snippet with a dummy key and checks it: valid
-# YAML, the personal account created first in runcmd, the config's own
+# YAML, every runcmd entry a plain string (cloud-init rejects anything else), the personal account created first in runcmd, the config's own
 # commands kept after it in order. Needs mikefarah yq.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -14,7 +14,9 @@ for conf in *-cloud.conf; do
     got=$(printf '%s\n' "$out" | yq -o=json '.runcmd') || { echo "FAIL $conf: invalid YAML"; fail=1; continue; }
     first=$(printf '%s\n' "$got" | yq -r '.[0]')
     rest=$(printf '%s\n' "$got" | yq -o=json '.[8:]')
-    if [[ "$first" != *"useradd --create-home --shell /bin/bash someone"* ]]; then
+    if [[ "$(printf '%s\n' "$got" | yq '[.[] | type == "!!str"] | all')" != "true" ]]; then
+        echo "FAIL $conf: a runcmd entry is not a plain command (YAML read it as a mapping or list)"; fail=1
+    elif [[ "$first" != *"useradd --create-home --shell /bin/bash someone"* ]]; then
         echo "FAIL $conf: runcmd does not start with the account"; fail=1
     elif [[ "$(yq -o=json -I0 <<<"$rest")" != "$(yq -o=json -I0 <<<"$orig")" ]]; then
         echo "FAIL $conf: the config's own runcmd changed"; fail=1

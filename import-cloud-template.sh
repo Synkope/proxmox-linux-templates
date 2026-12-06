@@ -179,7 +179,7 @@ render_vendor_data() {
             print "    - install -d -m 0700 /home/" u "/.ssh"
             print "    - echo \"" key "\" > /home/" u "/.ssh/authorized_keys"
             print "    - chmod 0600 /home/" u "/.ssh/authorized_keys"
-            print "    - chown -R " u ": /home/" u "/.ssh"
+            print "    - chown -R " u ":$(id -gn " u ") /home/" u "/.ssh"   # no \": \" here: YAML would read a mapping
             print "    - echo \"" u " ALL=(ALL) NOPASSWD:ALL\" > /etc/sudoers.d/90-" u
             print "    - chmod 0440 /etc/sudoers.d/90-" u
             print "    - \"command -v restorecon >/dev/null && restorecon -R /home/" u "/.ssh || true\""
