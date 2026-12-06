@@ -12,13 +12,15 @@
 set -eo pipefail
 
 STORAGE=${STORAGE:-"local-zfs"}
-CI_USER=${CI_USER:-${USER}}
-SSH_KEY=${SSH_KEY:-"/home/${CI_USER}/.ssh/id_ed25519.pub"}
+# PVE's cloud-init user: the automation account (passwordless sudo from the
+# distro's default-user settings), logging in only with its own key.
+CI_USER=${CI_USER:-ansible}
+SSH_KEY=${SSH_KEY:-"${HOME}/.ssh/ansible_ed25519.pub"}
 SNIPPETS_DIR=${SNIPPETS_DIR:-"/var/lib/vz/snippets"}
-# Automation account every clone gets on first boot (passwordless sudo, its own
-# SSH key). ANSIBLE_USER= (empty) leaves it out.
-ANSIBLE_USER=${ANSIBLE_USER-ansible}
-ANSIBLE_SSH_KEY=${ANSIBLE_SSH_KEY:-"/home/${CI_USER}/.ssh/ansible_ed25519.pub"}
+# Personal account every clone also gets on first boot (passwordless sudo,
+# your own key), for logging in by hand. PERSONAL_USER= (empty) leaves it out.
+PERSONAL_USER=${PERSONAL_USER-${USER}}
+PERSONAL_SSH_KEY=${PERSONAL_SSH_KEY:-"${HOME}/.ssh/id_ed25519.pub"}
 # update (default): rebuild only when out of date; skip: never touch an existing
 # VMID; force: always rebuild
 DELETION_MODE=${DELETION_MODE:-"update"}
@@ -99,13 +101,13 @@ validate_config() {
         echo "Error: SSH key not found: $SSH_KEY"
         exit 1
     fi
-    if [[ -n "$ANSIBLE_USER" ]]; then
-        if [[ ! "$ANSIBLE_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
-            echo "Error: invalid ANSIBLE_USER: $ANSIBLE_USER"
+    if [[ -n "$PERSONAL_USER" ]]; then
+        if [[ ! "$PERSONAL_USER" =~ ^[a-z_][a-z0-9_-]*$ || "$PERSONAL_USER" == "$CI_USER" ]]; then
+            echo "Error: PERSONAL_USER must be a valid name other than CI_USER ($CI_USER): $PERSONAL_USER"
             exit 1
         fi
-        if [[ ! -f "$ANSIBLE_SSH_KEY" ]]; then
-            echo "Error: Ansible SSH key not found: $ANSIBLE_SSH_KEY (or set ANSIBLE_USER= to skip it)"
+        if [[ ! -f "$PERSONAL_SSH_KEY" ]]; then
+            echo "Error: personal SSH key not found: $PERSONAL_SSH_KEY (or set PERSONAL_USER= to skip it)"
             exit 1
         fi
     fi
@@ -157,18 +159,19 @@ compute_fingerprint() {
         | sha256sum | cut -c1-16
 }
 
-# The vendor snippet: the config's CLOUD_INIT_CONFIG with the Ansible account
+# The vendor snippet: the config's CLOUD_INIT_CONFIG with the personal account
 # created first in its runcmd (before any reboot). PVE's generated user-data
-# sets `users: [default]`, which overrides a `users:` key here, so the account
-# is made by commands. They run once, on the clone's first boot, on every
-# distro: useradd, sudoers.d, and SELinux labels where restorecon exists.
+# sets `users: [default]` (the CI_USER), which overrides a `users:` key here,
+# so this second account is made by commands. They run once, on the clone's
+# first boot, on every distro: useradd, sudoers.d, and SELinux labels where
+# restorecon exists.
 render_vendor_data() {
-    if [[ -z "$ANSIBLE_USER" ]]; then
+    if [[ -z "$PERSONAL_USER" ]]; then
         printf '%s\n' "$CLOUD_INIT_CONFIG"
         return
     fi
-    local u=$ANSIBLE_USER key
-    key=$(head -n1 "$ANSIBLE_SSH_KEY")
+    local u=$PERSONAL_USER key
+    key=$(head -n1 "$PERSONAL_SSH_KEY")
     printf '%s\n' "$CLOUD_INIT_CONFIG" | awk -v u="$u" -v key="$key" '
         { print }
         /^runcmd:[[:space:]]*$/ && !done {

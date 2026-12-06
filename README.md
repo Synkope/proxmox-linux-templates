@@ -8,12 +8,12 @@ Supports Debian, Ubuntu, Fedora, and AlmaLinux with optional Docker pre-installa
 ## Prerequisites
 
 - `sudo` access
-- An SSH public key in the running user's home directory
+- Two SSH public keys in the running user's home directory: `~/.ssh/ansible_ed25519.pub` (automation) and `~/.ssh/id_ed25519.pub` (you)
 
 ## Preparation
 
 - Configure snippets [storage](https://pve.proxmox.com/pve-docs/pve-admin-guide.html#_common_storage_properties) in Proxmox
-- Ensure your SSH public key exists at `~/.ssh/id_ed25519.pub` (or configure `SSH_KEY` variable)
+- Ensure both public keys exist: `~/.ssh/ansible_ed25519.pub` (automation, `SSH_KEY`) and `~/.ssh/id_ed25519.pub` (you, `PERSONAL_SSH_KEY`)
 - Review the VMID assignments in the table below
 - **Optional**: Configure storage, user, and SSH key settings (see Configuration section below)
 
@@ -82,26 +82,20 @@ The script supports several configurable options that can be set via environment
 - **STORAGE** - Proxmox storage name for VM disks and cloud-init
 - **Default**: `local-zfs`
 
-### User Configuration
-- **CI_USER** - Username for cloud-init and SSH access
-- **Default**: Current user (`$USER`)
+### Accounts
+Every clone gets two accounts, both with passwordless sudo:
 
-### SSH Configuration
-- **SSH_KEY** - Path to SSH public key file
-- **Default**: `~/.ssh/id_ed25519.pub`
+- **CI_USER** / **SSH_KEY** - the automation account, PVE's own cloud-init
+  user. **Defaults**: `ansible`, `~/.ssh/ansible_ed25519.pub`
+- **PERSONAL_USER** / **PERSONAL_SSH_KEY** - your own login, never used for
+  automation. **Defaults**: current user (`$USER`), `~/.ssh/id_ed25519.pub`.
+  Empty (`PERSONAL_USER=`) leaves it out.
 
-### Ansible Account
-- **ANSIBLE_USER** - Automation account every clone gets on first boot:
-  passwordless sudo, login only with its own key. Empty (`ANSIBLE_USER=`)
-  leaves it out.
-- **ANSIBLE_SSH_KEY** - Path to that account's SSH public key
-- **Defaults**: `ansible`, `~/.ssh/ansible_ed25519.pub`
-
-PVE's generated user-data sets `users: [default]`, which would override a
-`users:` entry in the vendor snippet, so the script creates the account with
-commands at the start of the snippet's `runcmd` (useradd, `/etc/sudoers.d`,
-SELinux labels where `restorecon` exists). The `CI_USER` stays as personal
-access. Changing the account or key changes the fingerprint, so the next run
+PVE's generated user-data sets `users: [default]` (the CI_USER), which would
+override a `users:` entry in the vendor snippet, so the script creates the
+personal account with commands at the start of the snippet's `runcmd`
+(useradd, `/etc/sudoers.d`, SELinux labels where `restorecon` exists).
+Changing either account or key changes the fingerprint, so the next run
 rebuilds every template; VMs cloned earlier keep what they got.
 
 ### Setting Configuration Options
@@ -109,8 +103,8 @@ rebuilds every template; VMs cloned earlier keep what they got.
 ```bash
 # Method 1: Environment variables
 export STORAGE="local-lvm"
-export CI_USER="admin"
-export SSH_KEY="/path/to/custom/key.pub"
+export PERSONAL_USER="admin"
+export PERSONAL_SSH_KEY="/path/to/custom/key.pub"
 make debian-13
 
 # Method 2: Inline with command
@@ -118,7 +112,7 @@ STORAGE="nvme-pool" ./import-cloud-template.sh -c ubuntu-24.04-cloud.conf
 
 # Method 3: In shell session
 export STORAGE="ceph-storage"
-export CI_USER="devops"
+export PERSONAL_USER="devops"
 ./import-cloud-template.sh -c fedora-43-cloud.conf
 ```
 
