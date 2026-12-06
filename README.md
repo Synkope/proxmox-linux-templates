@@ -90,6 +90,20 @@ The script supports several configurable options that can be set via environment
 - **SSH_KEY** - Path to SSH public key file
 - **Default**: `~/.ssh/id_ed25519.pub`
 
+### Ansible Account
+- **ANSIBLE_USER** - Automation account every clone gets on first boot:
+  passwordless sudo, login only with its own key. Empty (`ANSIBLE_USER=`)
+  leaves it out.
+- **ANSIBLE_SSH_KEY** - Path to that account's SSH public key
+- **Defaults**: `ansible`, `~/.ssh/ansible_ed25519.pub`
+
+PVE's generated user-data sets `users: [default]`, which would override a
+`users:` entry in the vendor snippet, so the script creates the account with
+commands at the start of the snippet's `runcmd` (useradd, `/etc/sudoers.d`,
+SELinux labels where `restorecon` exists). The `CI_USER` stays as personal
+access. Changing the account or key changes the fingerprint, so the next run
+rebuilds every template; VMs cloned earlier keep what they got.
+
 ### Setting Configuration Options
 
 ```bash
@@ -106,6 +120,12 @@ STORAGE="nvme-pool" ./import-cloud-template.sh -c ubuntu-24.04-cloud.conf
 export STORAGE="ceph-storage"
 export CI_USER="devops"
 ./import-cloud-template.sh -c fedora-43-cloud.conf
+```
+
+## Test
+
+```bash
+make test        # shellcheck + render and check every vendor snippet (no PVE needed; needs yq)
 ```
 
 ## Idempotent Updates
