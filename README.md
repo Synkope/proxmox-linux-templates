@@ -3,7 +3,7 @@
 Download cloud images for multiple Linux distributions and create Proxmox templates
 with optimized `cloud-init` configurations.
 
-Supports Debian, Ubuntu, Fedora, and AlmaLinux with optional Docker pre-installation.
+Supports Debian, Ubuntu, Fedora, and AlmaLinux.
 
 ## Prerequisites
 
@@ -25,20 +25,19 @@ Supports Debian, Ubuntu, Fedora, and AlmaLinux with optional Docker pre-installa
 - **Ubuntu**: `ubuntu-24.04` (previous LTS), `ubuntu-26.04` (current LTS)
 - **Fedora**: `fedora-43` (previous), `fedora-44` (current)
 - **AlmaLinux**: `almalinux-9`, `almalinux-10` (latest)
-- **Docker variants**: Available for Debian and Ubuntu distributions
 
 ## VMID Assignments
 
-| Distribution | Basic | Docker |
-|--------------|-------|--------|
-| **Debian 12** | 5100 | 5150 |
-| **Debian 13** | 5200 | 5250 |
-| **Ubuntu 24.04 LTS** | 5300 | 5350 |
-| **Ubuntu 26.04 LTS** | 5400 | 5450 |
-| **Fedora 43** | 5900 | - |
-| **Fedora 44** | 5950 | - |
-| **AlmaLinux 9** | 5600 | - |
-| **AlmaLinux 10** | 5700 | - |
+| Distribution | VMID |
+|--------------|------|
+| **Debian 12** | 5100 |
+| **Debian 13** | 5200 |
+| **Ubuntu 24.04 LTS** | 5300 |
+| **Ubuntu 26.04 LTS** | 5400 |
+| **Fedora 43** | 5900 |
+| **Fedora 44** | 5950 |
+| **AlmaLinux 9** | 5600 |
+| **AlmaLinux 10** | 5700 |
 
 ## Usage
 
@@ -62,10 +61,10 @@ Supports Debian, Ubuntu, Fedora, and AlmaLinux with optional Docker pre-installa
 
 ```bash
 # Debian
-make debian-12 debian-12-docker debian-13 debian-13-docker
+make debian-12 debian-13
 
 # Ubuntu
-make ubuntu-24.04 ubuntu-24.04-docker ubuntu-26.04 ubuntu-26.04-docker
+make ubuntu-24.04 ubuntu-26.04
 
 # Enterprise/Rolling Release
 make fedora-43 fedora-44 almalinux-9 almalinux-10
@@ -89,8 +88,7 @@ Every clone gets two accounts, both with passwordless sudo:
   user. **Defaults**: `ansible`, `~/.ssh/ansible_ed25519.pub`
 - **PERSONAL_USER** / **PERSONAL_SSH_KEY** - your own login, never used for
   automation. **Defaults**: current user (`$USER`), `~/.ssh/id_ed25519.pub`.
-  Empty (`PERSONAL_USER=`) leaves it out. On the Docker templates this
-  account is in the `docker` group (automation uses sudo).
+  Empty (`PERSONAL_USER=`) leaves it out.
 
 PVE's generated user-data sets `users: [default]` (the CI_USER), which would
 override a `users:` entry in the vendor snippet, so the script creates the

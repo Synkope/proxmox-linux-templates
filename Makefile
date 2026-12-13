@@ -1,6 +1,5 @@
 SCRIPT = ./import-cloud-template.sh
-DISTROS = debian-12 debian-12-docker debian-13 debian-13-docker \
-          ubuntu-24.04 ubuntu-24.04-docker ubuntu-26.04 ubuntu-26.04-docker \
+DISTROS = debian-12 debian-13 ubuntu-24.04 ubuntu-26.04 \
           fedora-43 fedora-44 almalinux-9 almalinux-10
 FLAGS ?=
 
