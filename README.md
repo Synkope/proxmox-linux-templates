@@ -97,6 +97,8 @@ override a `users:` entry in the vendor snippet, so the script creates the
 personal account with commands at the start of the snippet's `runcmd`
 (useradd, `/etc/sudoers.d`, SELinux labels where `restorecon` exists).
 Changing either account or key changes the fingerprint, so the next run
+rebuilds every template; VMs cloned earlier keep what they got.
+
 ### Memory Ballooning
 Templates are created with 8192 MB of memory and a balloon floor, so clones
 can be overallocated: when the host passes about 80% memory use, Proxmox may
@@ -114,8 +116,6 @@ also set it itself (`floating = 0` in Terraform, `balloon: 0` in
 `community.proxmox.proxmox_kvm`). Changing `BALLOON_MB` changes the
 fingerprint, so the next run rebuilds the affected templates; VMs cloned
 earlier keep what they got.
-
-rebuilds every template; VMs cloned earlier keep what they got.
 
 ### Setting Configuration Options
 
