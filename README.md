@@ -97,6 +97,24 @@ override a `users:` entry in the vendor snippet, so the script creates the
 personal account with commands at the start of the snippet's `runcmd`
 (useradd, `/etc/sudoers.d`, SELinux labels where `restorecon` exists).
 Changing either account or key changes the fingerprint, so the next run
+### Memory Ballooning
+Templates are created with 8192 MB of memory and a balloon floor, so clones
+can be overallocated: when the host passes about 80% memory use, Proxmox may
+shrink a ballooned VM down to the floor and give the memory back later.
+
+- **BALLOON_MB** - the floor in MB. **Default**: `2048`. `0` disables
+  ballooning, so the VM always has all 8192 MB.
+
+Use `0` for anything whose working set is close to its maximum (GitLab,
+databases, JVM services, Kubernetes nodes). A squeezed VM evicts its page
+cache and thrashes instead of failing cleanly. Set it per config file
+(`BALLOON_MB=0` in the `.conf`) or per run (`BALLOON_MB=0 make debian-13`).
+Clones keep the template's setting, so a VM that must never balloon should
+also set it itself (`floating = 0` in Terraform, `balloon: 0` in
+`community.proxmox.proxmox_kvm`). Changing `BALLOON_MB` changes the
+fingerprint, so the next run rebuilds the affected templates; VMs cloned
+earlier keep what they got.
+
 rebuilds every template; VMs cloned earlier keep what they got.
 
 ### Setting Configuration Options

@@ -26,9 +26,15 @@ PERSONAL_SSH_KEY=${PERSONAL_SSH_KEY:-"${HOME}/.ssh/id_ed25519.pub"}
 DELETION_MODE=${DELETION_MODE:-"update"}
 REFRESH=${REFRESH:-"false"}
 
+# VM memory: the maximum, and the balloon floor Proxmox may shrink a clone to
+# when the host is short of RAM (see README, "Memory Ballooning"). 0 disables
+# ballooning, so the VM always has all of its memory.
+VM_MEMORY_MB=8192
+BALLOON_MB=${BALLOON_MB:-2048}
+
 # Bump when the VM hardware/settings applied in build_vm change, so existing
 # templates are recognised as out of date and rebuilt.
-SPEC_VERSION=1
+SPEC_VERSION=2
 
 IMAGE_PREEXISTED=false
 EXPECTED_HASH=""
@@ -111,6 +117,10 @@ validate_config() {
             exit 1
         fi
     fi
+    if [[ ! "$BALLOON_MB" =~ ^[0-9]+$ ]] || (( BALLOON_MB > VM_MEMORY_MB )); then
+        echo "Error: BALLOON_MB must be a whole number from 0 (no ballooning) to $VM_MEMORY_MB, got: $BALLOON_MB"
+        exit 1
+    fi
     case "$DELETION_MODE" in
         update|skip|force) ;;
         *)
@@ -155,6 +165,7 @@ compute_hash() {
 compute_fingerprint() {
     printf '%s\n' \
         "$SPEC_VERSION" "$EXPECTED_HASH" "$IMAGE_SIZE" "$STORAGE" \
+        "$VM_MEMORY_MB" "$BALLOON_MB" \
         "$CI_USER" "$(render_vendor_data)" "$(cat "$SSH_KEY")" \
         | sha256sum | cut -c1-16
 }
@@ -237,7 +248,7 @@ build_vm() {
 
     sudo qm create "$id" --name "$name" \
         --ostype l26 \
-        --memory 8192 --balloon 1024 \
+        --memory "$VM_MEMORY_MB" --balloon "$BALLOON_MB" \
         --agent 1 \
         --bios ovmf --efidisk0 "$STORAGE":0,pre-enrolled-keys=0 \
         --cpu host --cores 2 \
